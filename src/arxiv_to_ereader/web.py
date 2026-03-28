@@ -6,24 +6,19 @@ from pathlib import Path
 import streamlit as st
 
 from arxiv_to_ereader.converter import convert_to_pdf
-from arxiv_to_ereader.fetcher import (
-    ArxivFetchError,
-    ArxivHTMLNotAvailable,
-    fetch_paper,
-    normalize_arxiv_id,
-)
-from arxiv_to_ereader.parser import parse_paper
 from arxiv_to_ereader.screen_presets import SCREEN_PRESETS
+from arxiv_to_ereader.sources import FetchError, HTMLNotAvailable, get_source
 
 st.set_page_config(
-    page_title="arXiv to E-Reader",
+    page_title="Paper to E-Reader",
     page_icon="📚",
     layout="centered",
 )
 
-st.title("📚 arXiv to E-Reader Converter")
+st.title("📚 Paper to E-Reader Converter")
 st.markdown(
-    "Convert arXiv papers to PDF format optimized for your e-reader."
+    "Convert academic papers to PDF format optimized for your e-reader. "
+    "Supports **arXiv**, **bioRxiv**, **medRxiv**, and **PubMed Central**."
 )
 
 # Input section
@@ -37,16 +32,28 @@ input_method = st.radio(
 
 if input_method == "Single paper":
     paper_input = st.text_input(
-        "arXiv ID or URL",
-        placeholder="e.g., 2402.08954 or https://arxiv.org/abs/2402.08954",
-        help="Enter an arXiv paper ID or URL",
+        "Paper ID or URL",
+        placeholder=(
+            "arXiv: 2402.08954  |  bioRxiv: 10.1101/2024.01.01.123456  |  PMC: PMC12345"
+        ),
+        help=(
+            "Supported sources:\n"
+            "• arXiv: paper ID (2402.08954) or URL\n"
+            "• bioRxiv/medRxiv: DOI (10.1101/...) or URL\n"
+            "• PubMed Central: PMC ID (PMC12345) or URL"
+        ),
     )
     paper_inputs = [paper_input] if paper_input else []
 else:
     paper_input = st.text_area(
-        "arXiv IDs or URLs (one per line)",
-        placeholder="2402.08954\n2401.12345\nhttps://arxiv.org/abs/2312.00001",
-        help="Enter multiple arXiv paper IDs or URLs, one per line",
+        "Paper IDs or URLs (one per line)",
+        placeholder=(
+            "2402.08954\n"
+            "https://arxiv.org/abs/2401.12345\n"
+            "10.1101/2024.01.01.123456\n"
+            "PMC12345"
+        ),
+        help="Enter multiple paper IDs or URLs, one per line. Mixed sources are supported.",
     )
     paper_inputs = [p.strip() for p in paper_input.strip().split("\n") if p.strip()]
 
@@ -83,19 +90,16 @@ if st.button("Convert to PDF", type="primary", disabled=not paper_inputs):
         progress_bar.progress(progress)
 
         try:
-            # Normalize ID
             status_text.text(f"Processing {paper_input}...")
-            paper_id = normalize_arxiv_id(paper_input)
+            source = get_source(paper_input)
+            paper_id = source.normalize_id(paper_input)
 
-            # Fetch HTML
             status_text.text(f"Fetching {paper_id}...")
-            _, html = fetch_paper(paper_id)
+            _, html = source.fetch(paper_id)
 
-            # Parse HTML
             status_text.text(f"Parsing {paper_id}...")
-            paper = parse_paper(html, paper_id)
+            paper = source.parse(html, paper_id)
 
-            # Convert to PDF
             status_text.text(f"Converting {paper_id} to PDF...")
 
             with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
@@ -118,7 +122,7 @@ if st.button("Convert to PDF", type="primary", disabled=not paper_inputs):
                 }
             )
 
-        except (ArxivHTMLNotAvailable, ArxivFetchError, ValueError) as e:
+        except (HTMLNotAvailable, FetchError, ValueError) as e:
             results.append(
                 {
                     "success": False,
@@ -146,12 +150,11 @@ if st.button("Convert to PDF", type="primary", disabled=not paper_inputs):
         if result["success"]:
             st.success(f"✅ {result['paper_id']}: {result['title']}")
 
-            # Read file and provide download
             with open(result["path"], "rb") as f:
                 pdf_data = f.read()
 
             st.download_button(
-                label=f"📥 Download {result['paper_id']}.pdf",
+                label=f"📥 Download {result['paper_id'].replace('/', '_')}.pdf",
                 data=pdf_data,
                 file_name=f"{result['paper_id'].replace('/', '_')}.pdf",
                 mime="application/pdf",
@@ -170,7 +173,9 @@ st.markdown(
     <div style="text-align: center; color: #666; font-size: 0.9em;">
         <p>
             <a href="https://github.com/Lev-Stambler/arxiv-to-ereader" target="_blank">GitHub</a> •
-            <a href="https://arxiv.org" target="_blank">arXiv</a>
+            <a href="https://arxiv.org" target="_blank">arXiv</a> •
+            <a href="https://www.biorxiv.org" target="_blank">bioRxiv</a> •
+            <a href="https://www.ncbi.nlm.nih.gov/pmc/" target="_blank">PubMed Central</a>
         </p>
         <p>Made with ❤️ for researchers</p>
     </div>
