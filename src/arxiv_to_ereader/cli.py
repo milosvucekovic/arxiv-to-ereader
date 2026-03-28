@@ -11,15 +11,8 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from arxiv_to_ereader import __version__
 from arxiv_to_ereader.converter import convert_to_pdf
-from arxiv_to_ereader.fetcher import (
-    ArxivFetchError,
-    ArxivHTMLNotAvailable,
-    fetch_paper,
-    fetch_papers_batch,
-    normalize_arxiv_id,
-)
-from arxiv_to_ereader.parser import parse_paper
 from arxiv_to_ereader.screen_presets import SCREEN_PRESETS
+from arxiv_to_ereader.sources import FetchError, HTMLNotAvailable, fetch_papers_batch, get_source
 
 
 def sanitize_filename(title: str, max_length: int = 80) -> str:
@@ -47,7 +40,7 @@ def sanitize_filename(title: str, max_length: int = 80) -> str:
 
 app = typer.Typer(
     name="arxiv-ereader",
-    help="Convert arXiv HTML papers to PDF optimized for e-readers.",
+    help="Convert arXiv, bioRxiv, medRxiv, and PubMed Central papers to PDF optimized for e-readers.",
     add_completion=False,
 )
 console = Console()
@@ -74,7 +67,13 @@ def convert(
     papers: Annotated[
         list[str],
         typer.Argument(
-            help="arXiv paper IDs or URLs (e.g., 2402.08954 or https://arxiv.org/abs/2402.08954)"
+            help=(
+                "Paper IDs or URLs. Supported sources:\n"
+                "  arXiv:   2402.08954  or  https://arxiv.org/abs/2402.08954\n"
+                "  bioRxiv: https://www.biorxiv.org/content/10.1101/...  or  10.1101/...\n"
+                "  medRxiv: https://www.medrxiv.org/content/10.1101/...\n"
+                "  PMC:     PMC12345  or  https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12345/"
+            )
         ),
     ],
     output: Annotated[
@@ -118,7 +117,7 @@ def convert(
         bool,
         typer.Option(
             "--use-id",
-            help="Use arXiv ID for filename instead of paper title",
+            help="Use the paper ID for the filename instead of the paper title",
         ),
     ] = False,
     list_screens: Annotated[
@@ -141,7 +140,7 @@ def convert(
         ),
     ] = None,
 ) -> None:
-    """Convert arXiv papers to PDF format optimized for e-readers.
+    """Convert academic papers to PDF format optimized for e-readers.
 
     Examples:
 
@@ -150,6 +149,10 @@ def convert(
         arxiv-ereader 2402.08954 2401.12345 -o ~/papers/
 
         arxiv-ereader https://arxiv.org/abs/2402.08954 --screen kindle-scribe
+
+        arxiv-ereader https://www.biorxiv.org/content/10.1101/2024.01.01.123456v1
+
+        arxiv-ereader PMC12345
 
         arxiv-ereader 2402.08954 --width 150 --height 200
     """
@@ -197,9 +200,10 @@ def _convert_single(
         TextColumn("[progress.description]{task.description}"),
         console=console,
     ) as progress:
-        # Normalize ID
+        # Detect source and normalise ID
         try:
-            paper_id = normalize_arxiv_id(paper_input)
+            source = get_source(paper_input)
+            paper_id = source.normalize_id(paper_input)
         except ValueError as e:
             console.print(f"[red]Error:[/red] {e}")
             raise typer.Exit(1)
@@ -208,12 +212,12 @@ def _convert_single(
 
         # Fetch HTML
         try:
-            _, html = fetch_paper(paper_input)
-        except ArxivHTMLNotAvailable as e:
+            _, html = source.fetch(paper_input)
+        except HTMLNotAvailable as e:
             progress.stop()
             console.print(f"[yellow]Warning:[/yellow] {e}")
             raise typer.Exit(1)
-        except ArxivFetchError as e:
+        except FetchError as e:
             progress.stop()
             console.print(f"[red]Error:[/red] {e}")
             raise typer.Exit(1)
@@ -221,7 +225,7 @@ def _convert_single(
         progress.update(task, description=f"Parsing {paper_id}...")
 
         # Parse HTML
-        paper = parse_paper(html, paper_id)
+        paper = source.parse(html, paper_id)
 
         progress.update(task, description=f"Converting {paper_id} to PDF...")
 
@@ -265,7 +269,7 @@ def _convert_batch(
     """Convert multiple papers."""
     console.print(f"Converting {len(paper_inputs)} papers to PDF...")
 
-    # Fetch all papers concurrently
+    # Fetch all papers concurrently (each dispatched to its own source)
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -275,11 +279,12 @@ def _convert_batch(
         results = asyncio.run(fetch_papers_batch(paper_inputs))
         progress.stop()
 
-    # Process results
+    # Process results — zip with original inputs so we can re-detect the source
+    # for parsing (fetch_papers_batch returns (paper_id, html|Exception))
     success_count = 0
     error_count = 0
 
-    for paper_id, result in results:
+    for paper_input, (paper_id, result) in zip(paper_inputs, results):
         if isinstance(result, Exception):
             console.print(f"[red]Error[/red] {paper_id}: {result}")
             error_count += 1
@@ -289,10 +294,9 @@ def _convert_batch(
         console.print(f"[dim]Processing {paper_id}...[/dim]")
 
         try:
-            # Parse HTML
-            paper = parse_paper(html, paper_id)
+            source = get_source(paper_input)
+            paper = source.parse(html, paper_id)
 
-            # Determine output path
             if use_id:
                 filename = paper_id.replace("/", "_")
             else:
@@ -303,7 +307,6 @@ def _convert_batch(
             else:
                 output_path = Path(f"{filename}.pdf")
 
-            # Convert to PDF
             pdf_path = convert_to_pdf(
                 paper,
                 output_path=output_path,
@@ -320,7 +323,6 @@ def _convert_batch(
             console.print(f"[red]Error[/red] converting {paper_id}: {e}")
             error_count += 1
 
-    # Summary
     console.print()
     console.print(f"[bold]Summary:[/bold] {success_count} succeeded, {error_count} failed")
 

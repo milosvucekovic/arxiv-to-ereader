@@ -68,9 +68,9 @@ class TestCLIArgumentParsing:
         """Test parsing single paper ID."""
         # This test requires mocking HTTP - just test it doesn't crash on parse
         result = runner.invoke(app, ["invalid-not-real-id"])
-        # Should fail to extract ID
+        # Should fail to determine source
         assert result.exit_code == 1
-        assert "Could not extract arXiv ID" in result.stdout
+        assert "Cannot determine source" in result.stdout
 
     def test_output_option(self) -> None:
         """Test -o/--output option is accepted."""
